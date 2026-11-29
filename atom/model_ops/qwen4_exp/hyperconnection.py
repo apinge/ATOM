@@ -19,7 +19,12 @@ checkpoint's `block_inject_weight` for that module is skipped at load.
 Parameters are replicated, not TP-sharded: ~13 MB per module.
 """
 
+import logging
+from functools import cache
+
 import torch
+from aiter import QuantType, get_hip_quant
+from aiter.jit.utils.chip_info import get_gfx_runtime_for_device
 from aiter.tuned_gemm import tgemm
 from torch import nn
 
@@ -35,6 +40,11 @@ from atom.model_ops.qwen4_exp.ops.hc_fused import (
     hc_gated_mean_quant,
     hc_rows,
 )
+from atom.model_ops.triton_gemma_rmsnorm import gemma_rmsnorm_triton
+from atom.model_ops.utils import atom_parameter
+from atom.utils import envs
+
+logger = logging.getLogger(__name__)
 
 # The fused path is the only one the served model takes: `process_weights_after_loading`
 # always builds the `[down | inject]` weight and the decoder layer always defers the
@@ -47,8 +57,20 @@ HC_ROWS_MAX = 2
 # gated-mean kernel itself (see `hc_gated_mean_quant`); above it the consumer
 # GEMM quantizes the BF16 output on its own.
 HC_QUANT_ROWS_MAX = 1024
-from atom.model_ops.triton_gemma_rmsnorm import gemma_rmsnorm_triton
-from atom.model_ops.utils import atom_parameter
+
+
+@cache
+def _load_aiter_gr_read():
+    try:
+        from aiter.ops.flydsl.gr_read import gr_read, prepare_gr_read_weights
+    except ImportError as exc:
+        raise RuntimeError(
+            "ATOM_QWEN4_EXP_AITER_GR_READ requires AITER with gfx942 GR Read"
+        ) from exc
+    logger.info(
+        "Qwen3.8 AITER GR Read enabled for BF16 HC batches above %d rows", HC_ROWS_MAX
+    )
+    return gr_read, prepare_gr_read_weights
 
 
 class Qwen4ExpGroupedRMSNorm(nn.Module):
@@ -105,6 +127,26 @@ class Qwen4ExpHyperConnection(nn.Module):
             if has_block_inject
             else None
         )
+        self._aiter_gr_read = None
+        self.register_buffer("_gr_read_down", None, persistent=False)
+        self.register_buffer("_gr_read_up", None, persistent=False)
+
+    def _can_use_gr_read(self, x: torch.Tensor) -> bool:
+        return (
+            self._aiter_gr_read is not None
+            and x.shape[0] > HC_ROWS_MAX
+            and x.dtype == torch.bfloat16
+            and self._gr_read_down.dtype == x.dtype
+            and self._gr_read_down.device == x.device
+        )
+
+    def _mix_gr_read(self, normed, out=None):
+        # SDMA row slices can also point into a wider output buffer.
+        if out is not None and (not out.is_contiguous() or out.data_ptr() % 16):
+            out = None
+        return self._aiter_gr_read(
+            normed.contiguous(), self._gr_read_down, self._gr_read_up, output=out
+        )
 
     def mix(
         self, hyper_input: torch.Tensor
@@ -115,6 +157,8 @@ class Qwen4ExpHyperConnection(nn.Module):
         broadcast multiply and the mean over streams are one fused pass.
         """
         normed = self.hc_norm(hyper_input)
+        if self._can_use_gr_read(normed):
+            return self._mix_gr_read(normed), (hyper_input, normed)
         gate = scaled_silu(
             self.input_mix_weight_down(normed, otype=normed.dtype), self.hc_count
         )
@@ -136,22 +180,54 @@ class Qwen4ExpHyperConnection(nn.Module):
             hyper_input.dtype
         )
 
+    @torch.no_grad()
     def process_weights_after_loading(self) -> None:
         """Concatenate `[down | inject]` into one GEMM weight.
 
-        The source parameters become row views of it, so the weight is stored
-        once and `mix` / `combine` (the MTP drafter's unfused path) still work.
+        The source parameters become row views of it. The optional packed
+        projections are shared across GR Read's decode and prefill schedules.
         """
-        rank = self.input_mix_weight_down.weight.shape[0]
-        parts = [self.input_mix_weight_down.weight.data]
-        if self.block_inject_weight is not None:
-            parts.append(self.block_inject_weight.weight.data)
-        fused = torch.cat(parts, 0).contiguous()
-        self.input_mix_weight_down.weight.data = fused[:rank]
-        if self.block_inject_weight is not None:
-            self.block_inject_weight.weight.data = fused[rank:]
-        self.fused_w_cat = fused
+        down = self.input_mix_weight_down.weight
+        up = self.input_mix_weight_up.weight
+        inject = (
+            None
+            if self.block_inject_weight is None
+            else self.block_inject_weight.weight
+        )
+        rank = down.shape[0]
+        fused = getattr(self, "fused_w_cat", None)
+        if (
+            fused is None
+            or fused.data_ptr() != down.data_ptr()
+            or (inject is not None and fused[rank:].data_ptr() != inject.data_ptr())
+        ):
+            fused = torch.cat((down, inject) if inject is not None else (down,), dim=0)
+            down.data = fused[:rank]
+            if inject is not None:
+                inject.data = fused[rank:]
+            self.fused_w_cat = fused
         self.fused_rank = rank
+
+        if not (
+            envs.ATOM_QWEN4_EXP_AITER_GR_READ
+            and (self.hc_count, self.hidden_size, rank) == (4, 2560, 320)
+            and down.is_cuda
+            and torch.version.hip is not None
+            and up.dtype == down.dtype == torch.bfloat16
+            and up.shape == (10240, 320)
+            and down.shape == (320, 10240)
+            and get_gfx_runtime_for_device(down.device) == "gfx942"
+        ):
+            return
+        read, prepare = _load_aiter_gr_read()
+        packed_down, packed_up = prepare(down, up)
+        if self._gr_read_down is None:
+            self._gr_read_down, self._gr_read_up = packed_down, packed_up
+        else:
+            # Keep the addresses referenced by existing graphs on weight refresh.
+            self._gr_read_down.copy_(packed_down)
+            self._gr_read_up.copy_(packed_up)
+        self._aiter_gr_read = read
 
     def mix_fused(
         self,
@@ -242,6 +318,19 @@ class Qwen4ExpHyperConnection(nn.Module):
             raw_prev,
             h_out=h_out,
         )
+        if self._can_use_gr_read(normed):
+            mixed = self._mix_gr_read(normed, mixed_out)
+            raw = (
+                self.block_inject_weight(normed, otype=normed.dtype)
+                if has_inject
+                else None
+            )
+            quantized = (
+                get_hip_quant(QuantType.per_Token)(mixed, quant_dtype=quant_dtype)
+                if quant_dtype is not None
+                else None
+            )
+            return mixed, quantized, (h, raw)
         rank = self.fused_rank
         d = tgemm.mm(normed, self.fused_w_cat, otype=normed.dtype)
         gate = scaled_silu(d[:, :rank], self.hc_count)

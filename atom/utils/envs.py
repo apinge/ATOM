@@ -1170,6 +1170,7 @@ environment_variables: dict[str, Callable[[], Any]] = {
     "ATOM_QWEN4_EXP_SP_MIN_TOKENS": lambda: _nonnegative_int_env(
         "ATOM_QWEN4_EXP_SP_MIN_TOKENS", 1024
     ),
+    "ATOM_QWEN4_EXP_AITER_GR_READ": lambda: _flag_env("ATOM_QWEN4_EXP_AITER_GR_READ"),
     # Qwen3.8-Flash-Next under the SGLang plugin: run the sequence-parallel
     # reduce-scatters / all-gathers on the copy engines (mori CCO SDMA),
     # overlapped with the hyper-connections. gfx942 only; needs mori with CCO

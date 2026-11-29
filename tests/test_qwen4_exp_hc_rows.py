@@ -127,3 +127,92 @@ def test_hc_combine_norm_h_out_rows(m):
         ops.hc_combine_norm(
             h, weight, 1e-6, HC, block_out, raw, h_out=_nan(m, 2 * HC * HIDDEN)[:, ::2]
         )
+
+
+def _gr_read_hc(monkeypatch, has_block_inject=True):
+    if torch.cuda.get_device_properties().gcnArchName.split(":", 1)[0] != "gfx942":
+        pytest.skip("requires gfx942")
+    pytest.importorskip("aiter.ops.flydsl.gr_read")
+    monkeypatch.setenv("ATOM_QWEN4_EXP_AITER_GR_READ", "1")
+    hc = _hc(monkeypatch, has_block_inject=has_block_inject)
+    assert hc._aiter_gr_read is not None
+    return hc
+
+
+@pytest.mark.parametrize("m", [2, 10, 12, 40, 48, 64, 65, 128])
+@torch.inference_mode()
+def test_aiter_gr_read_fused_and_unfused(monkeypatch, m):
+    monkeypatch.setenv("ATOM_QWEN4_EXP_AITER_GR_READ", "0")
+    native = _hc(monkeypatch)
+    assert native._gr_read_down is None
+    hc = _gr_read_hc(monkeypatch)
+    assert hc._gr_read_down is not None and hc._gr_read_up is not None
+    assert not any(name.startswith("_gr_read_") for name in hc.state_dict())
+
+    x = torch.randn(m, HC * HIDDEN, dtype=BF16, device="cuda")
+    block = torch.randn(m, HIDDEN, dtype=BF16, device="cuda")
+    pending = (block, torch.randn(m, HC, dtype=BF16, device="cuda"))
+    ref, (ref_h, ref_raw) = native.mix_fused(x, pending)
+    actual, (actual_h, actual_raw) = hc.mix_fused(x, pending)
+    _same(actual_h, ref_h)
+    torch.testing.assert_close(actual, ref, atol=0.02, rtol=0.02)
+    torch.testing.assert_close(actual_raw, ref_raw, atol=0.02, rtol=0.02)
+
+    native_mixed, native_residual = native.mix(x)
+    mixed, residual = hc.mix(x)
+    torch.testing.assert_close(mixed, native_mixed, atol=0.02, rtol=0.02)
+    _same(hc.combine(block, residual), native.combine(block, native_residual))
+    assert hc._can_use_gr_read(x) == (m > 2)
+
+
+@torch.inference_mode()
+def test_aiter_gr_read_quant_graph_and_weight_refresh(monkeypatch):
+    from aiter import dtypes
+
+    hc = _gr_read_hc(monkeypatch, has_block_inject=False)
+    x = torch.randn(48, HC * HIDDEN, dtype=BF16, device="cuda")
+    mixed, (q, scale), (h, raw) = hc.mix_fused_quant(x, None, dtypes.fp8)
+    assert h is x and raw is None
+    assert q.shape == mixed.shape and q.dtype == dtypes.fp8
+    assert scale.shape == (x.shape[0], 1) and scale.dtype == torch.float32
+    torch.testing.assert_close(q.float() * scale, mixed.float(), atol=0.005, rtol=0.07)
+    torch.cuda.synchronize()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        captured, _, _ = hc.mix_fused_quant(x, None, dtypes.fp8)
+
+    buffers = (hc._gr_read_down.data_ptr(), hc._gr_read_up.data_ptr())
+    hc.input_mix_weight_down.weight.zero_()
+    hc.process_weights_after_loading()
+    assert buffers == (hc._gr_read_down.data_ptr(), hc._gr_read_up.data_ptr())
+    x.normal_()
+    graph.replay()
+    eager, _ = hc.mix_fused(x)
+    _same(captured, eager)
+
+
+@torch.inference_mode()
+def test_aiter_gr_read_fused_row_output(monkeypatch):
+    hc = _gr_read_hc(monkeypatch)
+    x = torch.randn(52, HC * HIDDEN, dtype=BF16, device="cuda")
+    block = torch.randn(52, HIDDEN, dtype=BF16, device="cuda")
+    raw = torch.randn(52, HC, dtype=BF16, device="cuda")
+    rows = slice(2, 50)
+    mixed = _nan(52, HIDDEN + 64)
+    h_out, raw_out = _nan(52, HC * HIDDEN), _nan(52, HC)
+    hc.mix_fused_rows(
+        x,
+        (block[rows], raw),
+        rows,
+        mixed_out=mixed[rows, :HIDDEN],
+        h_out=h_out,
+        raw_out=raw_out,
+    )
+    expected, (expected_h, expected_raw) = hc.mix_fused(
+        x[rows], (block[rows], raw[rows])
+    )
+    _same(mixed[rows, :HIDDEN], expected)
+    _same(h_out[rows], expected_h)
+    _same(raw_out[rows], expected_raw)
+    assert mixed[:, HIDDEN:].isnan().all()
+    assert mixed[:2].isnan().all() and mixed[50:].isnan().all()
