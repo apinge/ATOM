@@ -33,6 +33,7 @@ from atom.model_ops.attentions.qwen4_exp_attn import (
     Qwen4ExpPLEMetadata,
     Qwen4ExpQSAMetadata,
 )
+from atom.model_ops.qwen4_exp.ops.qsa import FP8_DTYPE
 from atom.plugin.sglang.attention_backend.backend_resolver import (
     real_batch_size,
     resolve_attn_backend,
@@ -1232,9 +1233,8 @@ def _flydsl_layout_needed(
     its host layout is worth building: `qsa_attention.flydsl_fallback_reason`,
     the predicate the layer's fallback uses, on the per-rank head shape of
     this model's config and the KV dtype of the pool the QSA caches are bound
-    from. An FP8 SGLang KV pool binds no scale planes, so the layer cannot
-    detect it; a pool whose dtype cannot be read keeps the native kernel. With
-    the flag on, each reason is logged once."""
+    from. A pool whose dtype cannot be read keeps the native kernel. With the
+    flag on, each reason is logged once."""
     if not envs.ATOM_QSA_FLYDSL_ATTN:
         return False  # flag off: keep the bridge free of the layer module
     from aiter.dist.parallel_state import get_tensor_model_parallel_world_size
@@ -1627,8 +1627,9 @@ def bind_qsa_caches(model: Any, forward_batch: Any, atom_config: Any) -> None:
     tokens here); duplicating it as dedicated Native tensors OOMs MI308.
     Main K/V therefore views the SGLang buffer when it is already
     ``[tokens, heads, dim]`` with ``tokens % block_size == 0`` (same bytes as
-    Native ``[pages, block, heads, dim]``). Indexer raw/compressed stay
-    plugin-owned, as in #2048.
+    Native ``[pages, block, heads, dim]``). FP8 K/V also views per-token scale
+    planes owned by the full-attention pool. Indexer raw/compressed stay BF16
+    and plugin-owned, as in #2048.
     """
     if getattr(model, "_atom_qwen4_exp_qsa_bound", False):
         return
@@ -1718,6 +1719,7 @@ def bind_qsa_caches(model: Any, forward_batch: Any, atom_config: Any) -> None:
             or not torch.is_tensor(v_buf)
             or k_buf.ndim != 3
             or v_buf.shape != k_buf.shape
+            or v_buf.dtype != k_buf.dtype
             or k_buf.shape[0] == 0
             or k_buf.shape[0] % block_size
         ):
@@ -1729,19 +1731,41 @@ def bind_qsa_caches(model: Any, forward_batch: Any, atom_config: Any) -> None:
         pages = tokens // block_size
         k_cache = k_buf.view(pages, block_size, heads, dim)
         v_cache = v_buf.view(pages, block_size, heads, dim)
+        k_scale = v_scale = None
+        if k_buf.dtype == FP8_DTYPE:
+            full_pool = pool.full_kv_pool
+            if full_pool.k_scale_buffer is None or full_pool.v_scale_buffer is None:
+                raise ValueError(
+                    "ATOM Qwen4Exp FP8 KV pool is missing its scale planes"
+                )
+            pool_layer = pool.full_attention_layer_id_mapping[layer_id]
+            k_scale = full_pool.k_scale_buffer[pool_layer].view(
+                pages, block_size, heads
+            )
+            v_scale = full_pool.v_scale_buffer[pool_layer].view(
+                pages, block_size, heads
+            )
         pool_shape = tuple(k_buf.shape)
-        layer.bind_caches(k_cache, v_cache, raw[i], compressed[i], None)
+        layer.bind_caches(
+            k_cache,
+            v_cache,
+            raw[i],
+            compressed[i],
+            k_scale_cache=k_scale,
+            v_scale_cache=v_scale,
+        )
     model._atom_qwen4_exp_qsa_raw = raw
     model._atom_qwen4_exp_qsa_compressed = compressed
     model._atom_qwen4_exp_qsa_bound = True
     logger.info(
         "Bound %s QSA layers pages=%s block=%s compress=%s "
-        "pool_shape=%s (Native layout = paged view of [T,H,D])",
+        "pool_shape=%s KV dtype=%s (Native layout = paged view of [T,H,D])",
         len(qsa_layers),
         num_pages,
         block_size,
         compress_ratio,
         pool_shape,
+        k_buf.dtype,
     )
 
 
