@@ -26,8 +26,8 @@ ARG ATOM_SOURCE=candidate
 RUN rm -rf /app/ATOM
 COPY ${ATOM_SOURCE} /app/ATOM
 # Keep the current CI recipes when testing an older candidate revision.
-COPY .github/qwen38_ci /ci/qwen38_ci
-RUN python3 /ci/qwen38_ci/qwen38_ci.py install
-WORKDIR /ci/qwen38_ci
+COPY .github/qwen4_ci /ci/qwen4_ci
+RUN python3 /ci/qwen4_ci/qwen4_ci.py install
+WORKDIR /ci/qwen4_ci
 ENTRYPOINT []
-CMD ["python3", "qwen38_ci.py", "--output", "/results"]
+CMD ["python3", "qwen4_ci.py", "--output", "/results"]

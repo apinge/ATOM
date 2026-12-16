@@ -1,7 +1,7 @@
 name: Qwen3.8 ATOM MI308X CI
 
 # Qwen3.8 cases of apinge/sglang's Qwen4 CI (qwen4_v0.5.21 .github/workflows/qwen4-ci.yml),
-# served through SGLang with the ATOM model backend. Harness: .github/qwen38_ci/.
+# served through SGLang with the ATOM model backend. Harness: .github/qwen4_ci/.
 
 on:
   pull_request:
@@ -62,8 +62,8 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/qwen38-tests"
           "$RUNNER_TEMP/qwen38-tests/bin/pip" install pytest==8.3.5
-          "$RUNNER_TEMP/qwen38-tests/bin/python" -m pytest .github/qwen38_ci/test_qwen38_ci.py -q
-          for script in .github/qwen38_ci/*.sh; do bash -n "$script"; done
+          "$RUNNER_TEMP/qwen38-tests/bin/python" -m pytest .github/qwen4_ci/test_qwen4_ci.py -q
+          for script in .github/qwen4_ci/*.sh; do bash -n "$script"; done
           echo "Driver unit tests and evaluation shell syntax checks passed." >> "$GITHUB_STEP_SUMMARY"
       - name: Checkout candidate to freeze its revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -91,8 +91,8 @@ jobs:
           import sys
           from pathlib import Path
 
-          sys.path.insert(0, ".github/qwen38_ci")
-          from qwen38_ci import matrix_cases
+          sys.path.insert(0, ".github/qwen4_ci")
+          from qwen4_ci import matrix_cases
 
           selected = {name.strip() for name in os.environ.get("SELECTED_CASES", "").split(",") if name.strip()}
           try:
@@ -170,7 +170,7 @@ jobs:
           docker build --builder default --pull=false --network=host --progress=plain \
             --build-arg "AITER_REF=$AITER_REF" --build-arg "BASE_IMAGE=$BASE_IMAGE" \
             --build-arg ATOM_SOURCE=candidate \
-            -f .github/qwen38_ci/Dockerfile -t "$IMAGE" . \
+            -f .github/qwen4_ci/Dockerfile -t "$IMAGE" . \
             2>&1 | tee "$RESULTS/build.log"
       - name: Run evaluation scripts and accuracy gate
         env:
@@ -189,7 +189,7 @@ jobs:
             -v "$MODELS_ROOT:/models:ro" -v "$RESULTS:/results" \
             -v /tmp/qwen4-mi308x.lock:/tmp/qwen4-mi308x.lock \
             "$IMAGE" sleep 7200
-          docker exec "$CONTAINER" python3 qwen38_ci.py "${args[@]}" &
+          docker exec "$CONTAINER" python3 qwen4_ci.py "${args[@]}" &
           wait "$!"
       - name: Preserve provenance and clean up
         if: always()
@@ -247,4 +247,4 @@ jobs:
           SMOKE: ${{ inputs.smoke }}
           DAILY_PRESSURE: ${{ inputs.pressure || (github.event_name == 'schedule' && github.event.schedule == '0 20 * * *') }}
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/qwen38_ci/qwen38_ci.py summarize
+        run: python3 .github/qwen4_ci/qwen4_ci.py summarize

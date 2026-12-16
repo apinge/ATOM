@@ -32,7 +32,7 @@ DATASETS = {
     "gsm8k/test.jsonl": "3730d312f6e3440559ace48831e51066acaca737f6eabec99bccb9e4b3c39d14",
     "ShareGPT_V3_unfiltered_cleaned_split.json": "35f0e213ce091ed9b9af2a1f0755e9d39f9ccec34ab281cd4ca60d70f6479ba4",
 }
-LAUNCH_SCRIPT = "launch_atom_sglang_qwen38_tp2.sh"
+LAUNCH_SCRIPT = "launch_atom_sglang_qwen4_tp2.sh"
 MODEL = "Qwen3.8-Flash-Next-PTPC-FP8-PLE-BF16"
 INPUT_TOKENS = 12000
 OUTPUT_TOKENS = 350
@@ -554,7 +554,7 @@ def run_case(case, args, directory, row):
         else:
             phases = []
             if not args.accuracy_only:
-                phases.append(("performance", "run_qwen38_pure_text_bench.sh", 3600))
+                phases.append(("performance", "run_qwen4_pure_text_bench.sh", 3600))
             phases.append(("accuracy", "run_gsm8k.sh", 7200))
         # Reuse the same model process, after the text workloads.
         phases.append(("multimodal", "run_multimodal_test.sh", 240))

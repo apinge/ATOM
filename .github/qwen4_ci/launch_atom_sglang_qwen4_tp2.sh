@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Qwen3.8 Flash Next PTPC FP8: SGLang scheduler + ATOM model backend on MI308X.
 # Pure TP2 (EP1); MTP=1 adds BF16 EAGLE MTP (3 steps, 4 draft tokens).
-# GPUs come from HIP_VISIBLE_DEVICES (set by qwen38_ci.py); extra args are appended.
+# GPUs come from HIP_VISIBLE_DEVICES (set by qwen4_ci.py); extra args are appended.
 set -euo pipefail
 
 MODEL_PATH="${MODEL_PATH:-/models/Qwen3.8-Flash-Next-PTPC-FP8-PLE-BF16}"

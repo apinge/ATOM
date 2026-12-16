@@ -1,4 +1,4 @@
-"""Regression coverage for the Qwen3.8 ATOM CI driver (.github/qwen38_ci/qwen38_ci.py)."""
+"""Regression coverage for the Qwen3.8 ATOM CI driver (.github/qwen4_ci/qwen4_ci.py)."""
 
 import argparse
 import contextlib
@@ -10,7 +10,7 @@ import sys
 import threading
 
 import pytest
-import qwen38_ci as ci
+import qwen4_ci as ci
 
 
 def accuracy_result(tmp_path, score=0.97, examples=200):
@@ -140,7 +140,7 @@ def test_fresh_results_required_and_unknown_cases_rejected(tmp_path):
         result = subprocess.run(
             [
                 sys.executable,
-                str(ci.CI_DIR / "qwen38_ci.py"),
+                str(ci.CI_DIR / "qwen4_ci.py"),
                 "--output",
                 str(tmp_path),
                 *argv,
@@ -425,7 +425,7 @@ def test_case_runs_text_then_multimodal_and_requires_the_atom_path(
     row = {"errors": []}
     ci.run_case(case, args, tmp_path, row)
     assert phases == [
-        "run_qwen38_pure_text_bench.sh",
+        "run_qwen4_pure_text_bench.sh",
         "run_gsm8k.sh",
         "run_multimodal_test.sh",
     ]

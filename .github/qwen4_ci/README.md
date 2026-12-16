@@ -3,21 +3,21 @@
 The Qwen3.8 cases of apinge/sglang's Qwen4 CI
 ([`qwen4_v0.5.21` `.github/workflows/qwen4-ci.yml`](https://github.com/apinge/sglang/blob/qwen4_v0.5.21/.github/workflows/qwen4-ci.yml)),
 served by SGLang with the ATOM model backend (`SGLANG_PLUGINS=atom_sglang`) instead of
-SGLang's native Qwen4 model. Workflow: [`../workflows/qwen38-atom-ci.yml`](../workflows/qwen38-atom-ci.yml).
+SGLang's native Qwen4 model. Workflow: [`../workflows/qwen4-atom-ci.yml`](../workflows/qwen4-atom-ci.yml).
 
 ## Cases
 
 | Case | Launch | GSM8K reference / minimum |
 |---|---|---:|
-| `Qwen3.8-Flash-TP2-Base` | `launch_atom_sglang_qwen38_tp2.sh`, `MTP=0` | 98.0% / 191 of 200 |
-| `Qwen3.8-Flash-TP2-MTP` | `launch_atom_sglang_qwen38_tp2.sh`, `MTP=1` (EAGLE, 3 steps, 4 draft tokens) | 98.0% / 191 of 200 |
+| `Qwen3.8-Flash-TP2-Base` | `launch_atom_sglang_qwen4_tp2.sh`, `MTP=0` | 98.0% / 191 of 200 |
+| `Qwen3.8-Flash-TP2-MTP` | `launch_atom_sglang_qwen4_tp2.sh`, `MTP=1` (EAGLE, 3 steps, 4 draft tokens) | 98.0% / 191 of 200 |
 
 References were measured through ATOM on MI308X (Base 196/200; MTP 191/200 and 196/200).
 The SGLang native-model CI uses 98.0% and 98.5%.
 
 Each case starts one server on two idle MI308X GPUs and, as in the SGLang CI, runs:
 
-1. `run_qwen38_pure_text_bench.sh` — random 12000-in / 350-out, 128 prompts, concurrency 1.
+1. `run_qwen4_pure_text_bench.sh` — random 12000-in / 350-out, 128 prompts, concurrency 1.
    All requests must complete with exactly 350 tokens; MTP must report an accept length.
    Performance numbers are advisory.
 2. `run_gsm8k.sh` — 200 examples, 5-shot chat; fails on a relative drop of more than 3%
@@ -59,7 +59,7 @@ Inside a container built from the base image, with `/models` mounted:
 ```bash
 git clone https://github.com/apinge/sglang.git /tmp/client
 git -C /tmp/client checkout --detach e41e8cf0a07b9e2759806ce9f6a060ef50abe656
-python3 .github/qwen38_ci/qwen38_ci.py --output /tmp/qwen38-results \
+python3 .github/qwen4_ci/qwen4_ci.py --output /tmp/qwen38-results \
   --client-root /tmp/client --gpus 0,1,2,3 [--case Qwen3.8-Flash-TP2-MTP] [--smoke]
-python3 -m pytest .github/qwen38_ci/test_qwen38_ci.py -q   # driver unit tests, CPU only
+python3 -m pytest .github/qwen4_ci/test_qwen4_ci.py -q   # driver unit tests, CPU only
 ```
