@@ -263,7 +263,7 @@ _ATOM_LOG_LINES = [
     ),
     (
         False,
-        r"Qwen4Exp GDN prefill .*: using AITER FlyDSL",
+        r"Qwen4Exp GDN prefill K1-K5 .*: using AITER FlyDSL",
         "FlyDSL GDN prefill was not selected",
     ),
     (
@@ -271,16 +271,47 @@ _ATOM_LOG_LINES = [
         r"Sequence-parallel reduce-scatter / all-gather over SDMA \(mori\)",
         "the SP SDMA collectives were not set up (mori unavailable?)",
     ),
+    # The AITER gfx942 GDN kernels the launch script enables
+    # (ROCm/aiter #8804, #8791, #8792).
+    (
+        False,
+        r"Qwen4Exp GDN prefill front \(conv \+ split \+ q/k L2 norm\): using AITER",
+        "the AITER GDN prefill front was not selected (ATOM_GDN_PREFILL_FRONT)",
+    ),
+    (
+        False,
+        (
+            r"Qwen4Exp GDN prefill chunk_o: using AITER chunk_fwd_o_opt_vk "
+            r"\(H=\d+, Hg=\d+, published tile: BK"
+        ),
+        (
+            "AITER chunk_o with its published Qwen3.8 tile was not selected "
+            "(ATOM_GDN_CHUNK_O)"
+        ),
+    ),
 ]
+_FUSED_DECODE_LINE = (
+    False,
+    r"Qwen4Exp GDN decode \(fused conv \+ gating \+ recurrence\): using AITER",
+    "the AITER fused GDN decode was not selected (ATOM_GDN_FUSED_DECODE)",
+)
 REQUIRED_LOG_LINES = {
-    "Qwen3.8-Flash-TP2-Base": _ATOM_LOG_LINES,
+    "Qwen3.8-Flash-TP2-Base": _ATOM_LOG_LINES + [_FUSED_DECODE_LINE],
     "Qwen3.8-Flash-TP2-MTP": _ATOM_LOG_LINES
     + [
         (
             False,
             r"Rewrote Flash draft arch to Qwen4ExpForCausalLMNextN",
             "the ATOM MTP draft model was not loaded",
-        )
+        ),
+        (
+            False,
+            r"Qwen4Exp GDN MTP verify \(fused conv \+ gating \+ recurrence\): using AITER",
+            (
+                "the AITER fused GDN MTP verify was not selected "
+                "(ATOM_GDN_FUSED_DECODE with ATOM_ENABLE_REPLAYSSM=0)"
+            ),
+        ),
     ],
 }
 

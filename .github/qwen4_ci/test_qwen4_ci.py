@@ -65,11 +65,19 @@ ATOM_LOG = (
     "[TP0] Qwen4Exp GDN prefill K1-K5 (ATOM K6): using AITER FlyDSL\n"
     "[TP0] Sequence-parallel reduce-scatter / all-gather over SDMA (mori), "
     "up to 16384 tokens, 240 MiB of receive buffers per rank\n"
+    "[TP0] Qwen4Exp GDN prefill front (conv + split + q/k L2 norm): using AITER FlyDSL\n"
+    "[TP0] Qwen4Exp GDN prefill chunk_o: using AITER chunk_fwd_o_opt_vk "
+    "(H=24, Hg=8, published tile: BK: 64, BV: 128, num_warps: 4, num_stages: 1)\n"
+)
+DECODE_LOG = (
+    "[TP0] Qwen4Exp GDN decode (fused conv + gating + recurrence): using AITER FlyDSL\n"
 )
 MTP_LOG = (
     "[TP0] Rewrote Flash draft arch to Qwen4ExpForCausalLMNextN "
     "(layers=1 types=['full_attention'])\n"
+    "[TP0] Qwen4Exp GDN MTP verify (fused conv + gating + recurrence): using AITER FlyDSL\n"
 )
+FULL_LOG = ATOM_LOG + DECODE_LOG + MTP_LOG
 
 
 @pytest.mark.parametrize(
@@ -389,7 +397,7 @@ def test_case_runs_text_then_multimodal_and_requires_the_atom_path(
         yield object()
         # Only available after the log relay drains, as in the real lifecycle.
         if log.name == "server.log":
-            log.write_text((ATOM_LOG + MTP_LOG) if atom_log else "native model\n")
+            log.write_text(FULL_LOG if atom_log else "native model\n")
 
     monkeypatch.setattr(ci, "managed_process", managed_process)
     monkeypatch.setattr(ci, "wait_ready", lambda *args: {})
@@ -441,20 +449,38 @@ def test_case_runs_text_then_multimodal_and_requires_the_atom_path(
 @pytest.mark.parametrize("case", ci.CASES, ids=[case[0] for case in ci.CASES])
 def test_atom_path_log_lines_are_required(tmp_path, case):
     path = tmp_path / "server.log"
-    path.write_text(ATOM_LOG + MTP_LOG)
+    path.write_text(FULL_LOG)
     ci.check_required_log_lines(path, case[0], performance_ran=True)
-    without_sdma = "".join(
-        line for line in (ATOM_LOG + MTP_LOG).splitlines(True) if "SDMA" not in line
+    for marker, error in (
+        ("SDMA", "SDMA"),
+        ("prefill front", "prefill front"),
+        ("chunk_o", "chunk_o"),
+    ):
+        path.write_text(
+            "".join(line for line in FULL_LOG.splitlines(True) if marker not in line)
+        )
+        with pytest.raises(ValueError, match=error):
+            ci.check_required_log_lines(path, case[0], performance_ran=False)
+    # A chunk_o line without the published tile is AITER's autotuned fallback.
+    path.write_text(
+        FULL_LOG.replace("published tile: BK: 64, BV: 128", "published tile: None")
     )
-    path.write_text(without_sdma)
-    with pytest.raises(ValueError, match="SDMA"):
+    with pytest.raises(ValueError, match="chunk_o"):
         ci.check_required_log_lines(path, case[0], performance_ran=False)
-    path.write_text(ATOM_LOG)
+    path.write_text(ATOM_LOG + DECODE_LOG)
     if case[3] == "mtp":
         with pytest.raises(ValueError, match="MTP draft"):
             ci.check_required_log_lines(path, case[0], performance_ran=False)
+        path.write_text(
+            "".join(line for line in FULL_LOG.splitlines(True) if "verify" not in line)
+        )
+        with pytest.raises(ValueError, match="fused GDN MTP verify"):
+            ci.check_required_log_lines(path, case[0], performance_ran=False)
     else:
         ci.check_required_log_lines(path, case[0], performance_ran=False)
+        path.write_text(ATOM_LOG + MTP_LOG)
+        with pytest.raises(ValueError, match="fused GDN decode"):
+            ci.check_required_log_lines(path, case[0], performance_ran=False)
 
 
 def test_server_log_faults_fail_but_known_benign_lines_do_not(tmp_path):
@@ -563,7 +589,8 @@ def test_launch_script_selects_the_atom_backend_and_mtp(tmp_path, mtp):
     fake.write_text(
         "#!/usr/bin/env bash\n"
         "env | grep -E '^(SGLANG_PLUGINS|SGLANG_EXTERNAL_MODEL_PACKAGE|"
-        "ATOM_QWEN4_EXP_SP_SDMA|CUDA_VISIBLE_DEVICES)=' | sort\n"
+        "ATOM_QWEN4_EXP_SP_SDMA|ATOM_GDN_[A-Z_]+|ATOM_ENABLE_REPLAYSSM|"
+        "CUDA_VISIBLE_DEVICES)=' | sort\n"
         'printf "ARG %s\\n" "$@"\n'
     )
     fake.chmod(0o755)
@@ -585,6 +612,14 @@ def test_launch_script_selects_the_atom_backend_and_mtp(tmp_path, mtp):
     assert "SGLANG_PLUGINS=atom_sglang" in out
     assert "SGLANG_EXTERNAL_MODEL_PACKAGE=atom.plugin.sglang.models" in out
     assert "ATOM_QWEN4_EXP_SP_SDMA=1" in out
+    for flag in (
+        "ATOM_GDN_PREFILL_FRONT=1",
+        "ATOM_GDN_CHUNK_O=aiter",
+        "ATOM_GDN_FUSED_DECODE=1",
+    ):
+        assert flag in out
+    # The fused MTP verify runs on the batched verify path.
+    assert ("ATOM_ENABLE_REPLAYSSM=0" in out) == (mtp == "1")
     assert "CUDA_VISIBLE_DEVICES" not in out
     assert "ARG served" in out and "ARG --tp-size\nARG 2" in out
     assert ("ARG EAGLE" in out) == (mtp == "1")

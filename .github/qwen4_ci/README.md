@@ -24,7 +24,28 @@ Each case starts one server on two idle MI308X GPUs and, as in the SGLang CI, ru
    from the case's reference.
 3. `run_multimodal_test.sh` — one image request; needs a non-empty assistant answer and reported image tokens.
 4. Server-log checks proving the ATOM path ran: the ATOM `Qwen4Exp` external model,
-   FlyDSL GDN prefill, the SP SDMA (mori) collectives, and the ATOM MTP draft for the MTP case.
+   FlyDSL GDN prefill, the SP SDMA (mori) collectives, the ATOM MTP draft for the MTP case,
+   and the AITER gfx942 GDN kernels the launch script enables (below).
+
+### AITER gfx942 GDN kernels
+
+The launch script turns on three opt-in ATOM switches (`atom/model_ops/fla_ops/gdn_fused.py`)
+for the AITER kernels of ROCm/aiter #8804, #8791 and #8792:
+
+| Switch (launch default) | Kernel | Required log line |
+|---|---|---|
+| `ATOM_GDN_PREFILL_FRONT=1` | FlyDSL prefill front: conv + split + q/k L2 norm in one launch | `GDN prefill front (...): using AITER` (both cases) |
+| `ATOM_GDN_CHUNK_O=aiter` | AITER `chunk_fwd_o_opt_vk` with its 80-CU Qwen3.8 tile | `prefill chunk_o: using AITER chunk_fwd_o_opt_vk (..., published tile: BK...` (both cases) |
+| `ATOM_GDN_FUSED_DECODE=1` | fused decode / chain MTP verify (conv update, gating, L2 norm, recurrence) | `GDN decode (fused ...)` (Base), `GDN MTP verify (fused ...)` (MTP) |
+
+The fused MTP verify runs on the batched verify path, so the MTP case also sets
+`ATOM_ENABLE_REPLAYSSM=0`; on MI308X it measured faster than the ReplaySSM ring for this
+workload. Override any switch in the environment to compare with the previous path.
+
+These kernels are in `apinge/aiter` only once the port of the three PRs lands on
+`qwen_atom_sglang_1216`; with an AITER that lacks them, ATOM keeps its previous path (one
+warning) and the log checks above fail the case. To test before that, dispatch the workflow
+with `aiter_ref: refs/pull/<N>/head`, where `<N>` is the port's PR against `apinge/aiter`.
 
 The daily schedule (or the `pressure` dispatch input) replaces steps 1-2 with the
 concurrency pressure client (`benchmark_example-20261013-363695ea/concurrency`,
