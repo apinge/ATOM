@@ -715,6 +715,8 @@ class Qwen4ExpLinearAttention(nn.Module):
             layer_num=extract_layer_index(prefix),
             prefix=prefix,
             allow_aiter_flydsl=True,
+            # `forward` passes views of the [q|k|v|z] and [b|a] in_proj rows.
+            fused_qkvz_rows=True,
         )
 
     def forward(

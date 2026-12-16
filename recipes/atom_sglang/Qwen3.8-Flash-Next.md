@@ -333,6 +333,41 @@ warning and keeps RCCL. A failure inside the collective setup of mori or aiter's
 `SdmaComm` (e.g. its buffer allocation) can still block startup until the gloo
 timeout.
 
+## Optional: AITER gfx942 GDN kernels
+
+Three opt-in switches bind AITER's gfx942 GDN kernels for Qwen3.8
+([ROCm/aiter#8804](https://github.com/ROCm/aiter/pull/8804),
+[#8791](https://github.com/ROCm/aiter/pull/8791),
+[#8792](https://github.com/ROCm/aiter/pull/8792)); all are off by default:
+
+```bash
+export ATOM_GDN_PREFILL_FRONT=1   # prefill conv + split + q/k L2 norm in one FlyDSL launch (TP1/TP2)
+export ATOM_GDN_CHUNK_O=aiter     # FlyDSL prefill chunk_o: AITER chunk_fwd_o_opt_vk, 80-CU Qwen3.8 tile
+export ATOM_GDN_FUSED_DECODE=1    # fused decode and chain MTP verify (fp32 SSM state, TP1/2/4)
+# The fused MTP verify serves the batched verify path, not the ReplaySSM ring:
+export ATOM_ENABLE_REPLAYSSM=0    # with MTP only
+```
+
+They need `ATOM_GDN_PREFILL_BACKEND=flydsl ATOM_GDN_DECODE_BACKEND=flydsl`, gfx942
+and an AITER with those PRs. Each kernel runs only where AITER's own probe accepts
+the tensors; otherwise, or with an AITER without the op, ATOM logs once and keeps
+its previous path. The server logs one `Qwen4Exp GDN ...: using AITER` line per
+kernel in use.
+
+MI308X, pure TP2 as above (12000-in / 350-out random, 128 prompts at
+concurrency 8 and 32 at concurrency 1; median of 3 interleaved runs):
+
+| Configuration | conc 8 output tok/s | conc 1 output tok/s | conc 1 TPOT | conc 1 median TTFT |
+|---|---:|---:|---:|---:|
+| no MTP, switches off | 329.2 | 127.3 | 6.23 ms | 578 ms |
+| no MTP, all three on | 341.4 (+3.7%) | 131.0 (+2.9%) | 6.03 ms | 566 ms |
+| MTP (ReplaySSM), switches off | 390.8 | 174.1 | 4.00 ms | 613 ms |
+| MTP, all three on, `ATOM_ENABLE_REPLAYSSM=0` | 405.2 (+3.7%) | 181.8 (+4.4%) | 3.82 ms | 578 ms |
+
+With `ATOM_ENABLE_REPLAYSSM=0` but without the fused verify, the batched Triton
+verify is slower than ReplaySSM (163.6 tok/s at concurrency 1), so turn the two
+on together.
+
 ## Optional: bursty prefill on an idle server
 
 When several requests reach an idle server at once and their prefill takes

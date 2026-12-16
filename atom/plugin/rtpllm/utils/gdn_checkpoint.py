@@ -30,6 +30,7 @@ def install_rtp_native_prefill_snapshot() -> None:
         state_indices=None,
         has_initial_state=None,
         snapshot_layout="kv",
+        **kwargs,
     ):
         use_native_snapshot = (
             is_rtpllm() and keep_intermediate_states and snapshot_layout == "kv"
@@ -47,6 +48,7 @@ def install_rtp_native_prefill_snapshot() -> None:
             state_indices=state_indices,
             has_initial_state=has_initial_state,
             snapshot_layout="vk" if use_native_snapshot else snapshot_layout,
+            **kwargs,
         )
         if not use_native_snapshot:
             return output, final_state, snapshot

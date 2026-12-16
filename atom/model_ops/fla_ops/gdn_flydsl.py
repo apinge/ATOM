@@ -280,9 +280,12 @@ def prefill(
     state_indices=None,
     has_initial_state=None,
     snapshot_layout="kv",
+    qk_normalized=False,
 ):
     """Return token-major output, FP32 final KV state and optional BF16 h.
 
+    ``qk_normalized``: q and k already carry the L2 norm (the AITER prefill front
+    applies it), so it is not applied again.
     The default KV snapshot keeps the public contract -- ``[B, NT, H, K, V]``,
     one row per chunk boundary -- as a view over the kernel's VK storage, like
     the final state; consumers address it by its strides. RTP's own checkpoint
@@ -295,7 +298,10 @@ def prefill(
         raise ValueError("Unsupported AITER FlyDSL prefill shape/metadata")
     _log_dispatch("prefill K1-K5 (ATOM K6)")
     schedule, chunks = metadata
-    q, k = l2norm_fwd(q.contiguous()), l2norm_fwd(k.contiguous())
+    if qk_normalized:
+        q, k = q.contiguous(), k.contiguous()
+    else:
+        q, k = l2norm_fwd(q.contiguous()), l2norm_fwd(k.contiguous())
     w, u, gc = ops()[1](
         k=k,
         v=v.contiguous(),
@@ -324,9 +330,20 @@ def prefill(
         bf16_convert_trunc=False,
         prefill_metadata=schedule,
     )
-    output = chunk_fwd_o(
-        q, k, vn, h, gc, cu_seqlens=cu_seqlens, head_major_vk=True, chunk_indices=chunks
-    )
+    from .gdn_fused import chunk_o as aiter_chunk_o
+
+    output = aiter_chunk_o(q, k, vn, h, gc, cu_seqlens, schedule)
+    if output is None:
+        output = chunk_fwd_o(
+            q,
+            k,
+            vn,
+            h,
+            gc,
+            cu_seqlens=cu_seqlens,
+            head_major_vk=True,
+            chunk_indices=chunks,
+        )
     snapshots = None
     if keep_intermediate_states:
         snapshots = h if snapshot_layout == "vk" else h.transpose(-1, -2)

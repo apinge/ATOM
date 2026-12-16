@@ -13,6 +13,12 @@ from atom.model_ops.fla_ops import (
     fused_recurrent_gated_delta_rule,
     gdn_decode_update_lossy_fast,
 )
+from atom.model_ops.fla_ops.gdn_fused import (
+    fused_decode,
+    fused_decode_enabled,
+    prefill_front,
+    prefill_front_enabled,
+)
 from atom.model_ops.fla_ops.replayssm import replayssm_gated_delta_rule
 from atom.model_ops.mamba_ops.causal_conv1d import (
     causal_conv1d_fn,
@@ -135,6 +141,10 @@ class GatedDeltaNet(nn.Module):
         self.head_k_dim = head_k_dim
         self.head_v_dim = head_v_dim
         self.allow_aiter_flydsl = kwargs.get("allow_aiter_flydsl", False)
+        # The model's in_proj rows are [q|k|v|z] and [b|a], with `mixed_qkv`, `b`
+        # and `a` views into them: the fused AITER decode/verify (`gdn_fused`)
+        # reads those rows directly.
+        self.fused_qkvz_rows = kwargs.get("fused_qkvz_rows", False)
         # Opt-in is only eligibility. The standalone cache builder resolves the
         # policy once with ReplaySSM, architecture and the actual state tensor.
         self.gdn_flydsl_policy = None
@@ -285,6 +295,34 @@ class GatedDeltaNet(nn.Module):
             and b.shape == a.shape
         )
 
+        # Fused decode (opt-in): conv update + gating + recurrence in one AITER
+        # launch, on the same VK pool and slots the FlyDSL decode would use.
+        if (
+            spec_sequence_masks is None
+            and gdn_metadata.num_prefills == 0
+            and gdn_metadata.num_decodes > 0
+            and not use_replayssm
+            and not use_lossy_gdn_decode
+            and flydsl_policy is not None
+            and flydsl_policy.decode
+            and non_spec_state_indices_in_tensor is non_spec_state_indices_tensor
+            and fused_decode_enabled()
+        ):
+            nd = gdn_metadata.num_decodes
+            if fused_decode(
+                self,
+                mixed_qkv[:nd],
+                b[:nd],
+                a[:nd],
+                conv_state,
+                # The FlyDSL policy keeps a logical KV view of VK storage.
+                ssm_state.transpose(-1, -2),
+                non_spec_state_indices_tensor[:nd],
+                core_attn_out[:nd],
+            ):
+                if nd < core_attn_out.shape[0]:
+                    core_attn_out[nd:].zero_()
+                return core_attn_out
         # # 1.1: Process the multi-query part
         if spec_sequence_masks is not None:
             query_spec, key_spec, value_spec = self._spec_conv1d_update(
@@ -301,7 +339,34 @@ class GatedDeltaNet(nn.Module):
             value_spec = value_spec.view(1, num_tokens_spec, -1, self.head_v_dim)
 
         # 1.2: Process the remaining part
-        if gdn_metadata.num_prefills > 0:
+        # The AITER prefill front returns q/k already L2-normalised.
+        qk_normalized = False
+        front = None
+        if (
+            gdn_metadata.num_prefills > 0
+            and spec_sequence_masks is None
+            and prefill_front_enabled()
+        ):
+            front = prefill_front(
+                mixed_qkv_non_spec,
+                conv_weights,
+                conv_state,
+                non_spec_state_indices_tensor,
+                non_spec_state_indices_in_tensor,
+                has_initial_state,
+                non_spec_query_start_loc,
+                self.num_k_heads // self.tp_size,
+                self.num_v_heads // self.tp_size,
+                getattr(gdn_metadata, "conv_prefill_metadata", None),
+            )
+        if front is not None:
+            # [1, T, heads, dim] -> the [T, heads * dim] the conv path returns.
+            tokens = mixed_qkv_non_spec.shape[0]
+            query_non_spec, key_non_spec, value_non_spec = (
+                t.view(tokens, -1) for t in front
+            )
+            qk_normalized = True
+        elif gdn_metadata.num_prefills > 0:
             mixed_qkv_non_spec_T = mixed_qkv_non_spec.transpose(0, 1)
             # - "cache_indices" updates the conv_state cache in positions
             #   pointed to by "state_indices_tensor"
@@ -504,6 +569,7 @@ class GatedDeltaNet(nn.Module):
                     ),
                     state_indices=non_spec_state_indices_in_tensor,
                     has_initial_state=has_initial_state,
+                    **({"qk_normalized": True} if qk_normalized else {}),
                 )
                 if gdn_metadata.keep_intermediate_states:
                     from atom.model_ops.fla_ops.chunk import (
@@ -535,7 +601,7 @@ class GatedDeltaNet(nn.Module):
                     output_final_state=True,
                     cu_seqlens=non_spec_query_start_loc,
                     head_first=False,
-                    use_qk_l2norm_in_kernel=True,
+                    use_qk_l2norm_in_kernel=not qk_normalized,
                     o=(
                         core_attn_out[:num_actual_tokens].unsqueeze(0)
                         if wrote_core_attn_out
