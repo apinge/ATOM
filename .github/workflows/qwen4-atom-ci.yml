@@ -122,7 +122,7 @@ jobs:
       github.event_name != 'pull_request' ||
       (!github.event.pull_request.draft &&
        (github.event.pull_request.head.repo.full_name == github.repository ||
-        contains(github.event.pull_request.labels.*.name, 'run-qwen38-ci')))
+        contains(github.event.pull_request.labels.*.name, 'run-qwen4-ci')))
     runs-on: ${{ fromJSON(vars.QWEN4_RUNNER_LABELS || '["self-hosted"]') }}
     timeout-minutes: 120
     strategy:

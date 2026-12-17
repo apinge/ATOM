@@ -30,7 +30,7 @@ The daily schedule (or the `pressure` dispatch input) replaces steps 1-2 with th
 concurrency pressure client (`benchmark_example-20261013-363695ea/concurrency`,
 concurrency 1-32) and also fails on any error or GPU fault in the final server log.
 
-PRs from forks run the GPU cases only with the `run-qwen38-ci` label.
+PRs from forks run the GPU cases only with the `run-qwen4-ci` label.
 
 ## Runner prerequisites
 

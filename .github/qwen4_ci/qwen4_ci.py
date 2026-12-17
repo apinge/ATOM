@@ -744,7 +744,7 @@ def summarize_ci():
     ]
     if os.environ["CASES_RESULT"] == "skipped":
         errors.append(
-            "Qwen3.8 GPU cases did not run. Fork PRs require the run-qwen38-ci label."
+            "Qwen3.8 GPU cases did not run. Fork PRs require the run-qwen4-ci label."
         )
     output = root.parent / "qwen38-summary"
     output.mkdir(exist_ok=True)
