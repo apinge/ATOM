@@ -9,6 +9,16 @@ RUN python3 -m pip install --no-deps --no-cache-dir \
 
 ENV AITER_USE_SYSTEM_TRITON=1 GPU_ARCHS=gfx942 PYTORCH_ROCM_ARCH=gfx942 PYTHONPATH=""
 
+# The mori of the SGLang Qwen4 CI (apinge/sglang qwen4_v0.5.21 evaluation/Dockerfile.ci
+# and its srt_hip extras), in place of the base image's unpinned amd-mori-nightly. It
+# runs the sequence-parallel collectives over SDMA; its build needs the ibverbs headers.
+ARG MORI_REF=addc8bb63540d669540d66ece35a04578da970a8
+RUN apt-get update && apt-get install -y --no-install-recommends libibverbs-dev && \
+    rm -rf /var/lib/apt/lists/* && \
+    python3 -m pip uninstall -y amd-mori-nightly && \
+    MORI_GPU_ARCHS=gfx942 python3 -m pip install --no-deps --no-cache-dir \
+      "amd_mori @ git+https://github.com/apinge/mori.git@${MORI_REF}"
+
 # CI resolves companion branches once per run; build from the pinned revisions.
 ARG AITER_REF=qwen_atom_sglang_1216
 RUN rm -rf /app/aiter-test && git init /app/aiter-test && \

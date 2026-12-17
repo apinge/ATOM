@@ -50,7 +50,9 @@ never share GPUs.
 
 The image build replaces the base image's `/app/ATOM` with the candidate and
 `/app/aiter-test` with the pinned `apinge/aiter` ref (default `qwen_atom_sglang_1216`),
-keeps the base image's SGLang, and fails if any other installed package changes.
+keeps the base image's SGLang, and fails if any other installed package changes. It
+replaces the base image's `amd-mori-nightly` with the mori the SGLang Qwen4 CI pins,
+`apinge/mori@addc8bb` (Dockerfile `MORI_REF`), built for gfx942.
 
 ## Running locally
 
