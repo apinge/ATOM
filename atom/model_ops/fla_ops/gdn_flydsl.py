@@ -330,6 +330,8 @@ def prefill(
         bf16_convert_trunc=False,
         prefill_metadata=schedule,
     )
+    # Imported here to keep this module's import boundary (the vLLM plugin and
+    # its tests load it alone); a cached import costs ~0.15 us.
     from .gdn_fused import chunk_o as aiter_chunk_o
 
     output = aiter_chunk_o(q, k, vn, h, gc, cu_seqlens, schedule)

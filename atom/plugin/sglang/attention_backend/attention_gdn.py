@@ -22,6 +22,13 @@ from atom.model_ops.attentions.gdn_attn import (
 )
 from atom.model_ops.fla_ops import fused_recurrent_gated_delta_rule
 from atom.model_ops.fla_ops.chunk import pop_last_intermediate_states
+from atom.model_ops.fla_ops.gdn_fused import (
+    build_prefill_front_metadata,
+    fp32_a_log,
+    fused_decode_enabled,
+    fused_verify,
+    prefill_front_enabled,
+)
 from atom.model_ops.fla_ops.replayssm import replayssm_gated_delta_rule
 from atom.model_ops.mamba_ops.causal_conv1d import causal_conv1d_update
 from atom.plugin.sglang.attention_backend.backend_resolver import (
@@ -121,8 +128,6 @@ def _ensure_flydsl_policy(state: torch.Tensor):
         impl.gdn_flydsl_policy = policy
     # The fused AITER decode/verify read fp32 A_log; convert it here, before the
     # decode graphs are captured (a tensor made during capture holds no value).
-    from atom.model_ops.fla_ops.gdn_fused import fp32_a_log, fused_decode_enabled
-
     if fused_decode_enabled() and policy.decode:
         for impl in impls:
             if getattr(impl, "fused_qkvz_rows", False):
@@ -217,11 +222,6 @@ def _prefill_front_metadata(
     None (the op then builds its own per layer) when the front is off, the
     lengths are not on the host, or the stream is capturing.
     """
-    from atom.model_ops.fla_ops.gdn_fused import (
-        build_prefill_front_metadata,
-        prefill_front_enabled,
-    )
-
     if not prefill_front_enabled():
         return None
     num_seqs = int(query_start_loc.shape[0]) - 1
@@ -800,8 +800,6 @@ class SGLangGatedDeltaNet(GatedDeltaNet):
         draft tokens; ``update_mamba_state_after_mtp_verify`` then rewrites it
         from the accepted step's window, as it does after the batched path.
         """
-        from atom.model_ops.fla_ops.gdn_fused import fused_decode_enabled, fused_verify
-
         if not fused_decode_enabled():
             return False
         pool = layer_cache.intermediate_ssm

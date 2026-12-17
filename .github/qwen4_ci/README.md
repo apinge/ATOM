@@ -35,7 +35,7 @@ for the AITER kernels of ROCm/aiter #8804, #8791 and #8792:
 | Switch (launch default) | Kernel | Required log line |
 |---|---|---|
 | `ATOM_GDN_PREFILL_FRONT=1` | FlyDSL prefill front: conv + split + q/k L2 norm in one launch | `GDN prefill front (...): using AITER` (both cases) |
-| `ATOM_GDN_CHUNK_O=aiter` | AITER `chunk_fwd_o_opt_vk` with its 80-CU Qwen3.8 tile | `prefill chunk_o: using AITER chunk_fwd_o_opt_vk (..., published tile: BK...` (both cases) |
+| `ATOM_GDN_CHUNK_O=aiter` | AITER `chunk_fwd_o_opt_vk` with its 80-CU Qwen3.8 tile | `prefill chunk_o: using AITER chunk_fwd_o_opt_vk` (both cases) |
 | `ATOM_GDN_FUSED_DECODE=1` | fused decode / chain MTP verify (conv update, gating, L2 norm, recurrence) | `GDN decode (fused ...)` (Base), `GDN MTP verify (fused ...)` (MTP) |
 
 The fused MTP verify runs on the batched verify path, so the MTP case also sets
@@ -43,8 +43,8 @@ The fused MTP verify runs on the batched verify path, so the MTP case also sets
 workload. Override any switch in the environment to compare with the previous path.
 
 These kernels are in `apinge/aiter` only once the port of the three PRs lands on
-`qwen_atom_sglang_1216`; with an AITER that lacks them, ATOM keeps its previous path (one
-warning) and the log checks above fail the case. To test before that, dispatch the workflow
+`qwen_atom_sglang_1216`; with an AITER that lacks them, the first forward that reaches one
+raises and the case fails. To test before that, dispatch the workflow
 with `aiter_ref: refs/pull/<N>/head`, where `<N>` is the port's PR against `apinge/aiter`.
 
 The daily schedule (or the `pressure` dispatch input) replaces steps 1-2 with the

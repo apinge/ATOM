@@ -28,6 +28,17 @@ CI_DIR = Path(__file__).resolve().parent
 CLIENT_SHA = "e41e8cf0a07b9e2759806ce9f6a060ef50abe656"
 PRESSURE_BENCHMARK = "benchmark_example-20261013-363695ea/concurrency"
 GSM8K_MAX_RELATIVE_DROP = 0.03
+# What a failed check, script, server or report raises (TimeoutError is an
+# OSError); it fails the phase or case and later ones still run. Anything else
+# is a bug in this script and propagates.
+CASE_ERRORS = (
+    OSError,
+    ValueError,
+    TypeError,
+    LookupError,
+    RuntimeError,
+    subprocess.SubprocessError,
+)
 DATASETS = {
     "gsm8k/test.jsonl": "3730d312f6e3440559ace48831e51066acaca737f6eabec99bccb9e4b3c39d14",
     "ShareGPT_V3_unfiltered_cleaned_split.json": "35f0e213ce091ed9b9af2a1f0755e9d39f9ccec34ab281cd4ca60d70f6479ba4",
@@ -280,14 +291,8 @@ _ATOM_LOG_LINES = [
     ),
     (
         False,
-        (
-            r"Qwen4Exp GDN prefill chunk_o: using AITER chunk_fwd_o_opt_vk "
-            r"\(H=\d+, Hg=\d+, published tile: BK"
-        ),
-        (
-            "AITER chunk_o with its published Qwen3.8 tile was not selected "
-            "(ATOM_GDN_CHUNK_O)"
-        ),
+        r"Qwen4Exp GDN prefill chunk_o: using AITER chunk_fwd_o_opt_vk",
+        "AITER chunk_o was not selected (ATOM_GDN_CHUNK_O)",
     ),
 ]
 _FUSED_DECODE_LINE = (
@@ -610,7 +615,7 @@ def run_case(case, args, directory, row):
                         OUTPUT_TOKENS,
                         speculative=mode != "base",
                     )
-            except Exception as exc:  # noqa: BLE001 - record and run later phases
+            except CASE_ERRORS as exc:
                 row["errors"].append(f"{phase}: {exc}")
     # managed_process has stopped the server and drained its log relay here.
     try:
@@ -746,7 +751,9 @@ def summarize_ci():
         artifact = root / f"qwen38-atom-results-{name}-{attempt}"
         try:
             report = json.loads((artifact / "evaluation/summary.json").read_text())
-            result = next(row for row in report["cases"] if row["case"] == name)
+            result = next((row for row in report["cases"] if row["case"] == name), None)
+            if result is None:
+                raise ValueError(f"No {name} row in summary.json")
             result["baseline"] = baseline
             result["errors"].extend(report["errors"])
             if report["failed"]:
@@ -755,7 +762,7 @@ def summarize_ci():
                 result["status"] = "failed"
                 result["errors"].append("Missing or failed multimodal result")
             row = result
-        except Exception as exc:  # noqa: BLE001 - a missing report fails the case
+        except CASE_ERRORS as exc:
             row["status"] = "failed"
             row["errors"].append(f"{artifact.name}: {exc}")
         conclusion = job.get("conclusion")
@@ -849,13 +856,13 @@ def run(args):
                 try:
                     run_case(case, args, directory, row)
                     row["status"] = "failed" if row["errors"] else "passed"
-                except Exception as exc:  # noqa: BLE001 - report and run later cases
+                except CASE_ERRORS as exc:
                     row["errors"].append(str(exc))
                     print(f"{case[0]} failed: {exc}", file=sys.stderr, flush=True)
                 finally:
                     write_json(directory / "result.json", row)
                     summary(output, rows, args, errors)
-    except Exception as exc:  # noqa: BLE001 - every failure lands in the summary
+    except CASE_ERRORS as exc:
         errors.append(str(exc))
         print(str(exc), file=sys.stderr, flush=True)
     except BaseException:

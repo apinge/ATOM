@@ -349,10 +349,13 @@ export ATOM_ENABLE_REPLAYSSM=0    # with MTP only
 ```
 
 They need `ATOM_GDN_PREFILL_BACKEND=flydsl ATOM_GDN_DECODE_BACKEND=flydsl`, gfx942
-and an AITER with those PRs. Each kernel runs only where AITER's own probe accepts
-the tensors; otherwise, or with an AITER without the op, ATOM logs once and keeps
-its previous path. The server logs one `Qwen4Exp GDN ...: using AITER` line per
-kernel in use.
+and an AITER with those PRs; with an AITER that lacks an enabled op, the first
+forward that reaches it raises. Each kernel runs only where AITER's own probe
+accepts the tensors; otherwise ATOM logs once and keeps its previous path. The
+server logs one `Qwen4Exp GDN ...: using AITER` line per kernel in use. The
+switches act in the SGLang plugin only: native ATOM and RTP-LLM read GDN state
+through separate read slots, which these kernels decline. They work with the
+radix cache (`--mamba-radix-cache-strategy extra_buffer`).
 
 MI308X, pure TP2 as above (12000-in / 350-out random, 128 prompts at
 concurrency 8 and 32 at concurrency 1; median of 3 interleaved runs):

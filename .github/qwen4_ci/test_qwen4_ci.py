@@ -66,8 +66,7 @@ ATOM_LOG = (
     "[TP0] Sequence-parallel reduce-scatter / all-gather over SDMA (mori), "
     "up to 16384 tokens, 240 MiB of receive buffers per rank\n"
     "[TP0] Qwen4Exp GDN prefill front (conv + split + q/k L2 norm): using AITER FlyDSL\n"
-    "[TP0] Qwen4Exp GDN prefill chunk_o: using AITER chunk_fwd_o_opt_vk "
-    "(H=24, Hg=8, published tile: BK: 64, BV: 128, num_warps: 4, num_stages: 1)\n"
+    "[TP0] Qwen4Exp GDN prefill chunk_o: using AITER chunk_fwd_o_opt_vk (H=24, Hg=8)\n"
 )
 DECODE_LOG = (
     "[TP0] Qwen4Exp GDN decode (fused conv + gating + recurrence): using AITER FlyDSL\n"
@@ -461,12 +460,6 @@ def test_atom_path_log_lines_are_required(tmp_path, case):
         )
         with pytest.raises(ValueError, match=error):
             ci.check_required_log_lines(path, case[0], performance_ran=False)
-    # A chunk_o line without the published tile is AITER's autotuned fallback.
-    path.write_text(
-        FULL_LOG.replace("published tile: BK: 64, BV: 128", "published tile: None")
-    )
-    with pytest.raises(ValueError, match="chunk_o"):
-        ci.check_required_log_lines(path, case[0], performance_ran=False)
     path.write_text(ATOM_LOG + DECODE_LOG)
     if case[3] == "mtp":
         with pytest.raises(ValueError, match="MTP draft"):

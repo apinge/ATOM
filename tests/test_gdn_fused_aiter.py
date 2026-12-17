@@ -31,8 +31,9 @@ def _gfx942_with_ops():
         return False
     from aiter.jit.utils.chip_info import get_gfx_runtime
 
-    return get_gfx_runtime() == "gfx942" and all(
-        gdn_fused._aiter_op(m, n) is not None
+    if get_gfx_runtime() != "gfx942":
+        return False
+    try:
         for m, n in (
             ("aiter.ops.flydsl.gdn_prefill", "flydsl_gdn_prefill_front"),
             ("aiter.ops.flydsl.gdn_decode", "gdn_fused_decode_supported"),
@@ -40,13 +41,28 @@ def _gfx942_with_ops():
                 "aiter.ops.triton._triton_kernels.gated_delta_net.prefill.chunk_o",
                 "chunk_fwd_o_opt_vk",
             ),
-        )
-    )
+        ):
+            gdn_fused._aiter_op(m, n)
+    except (ImportError, AttributeError):
+        return False
+    return True
 
 
 gpu = pytest.mark.skipif(
     not _gfx942_with_ops(), reason="needs gfx942 and AITER's GDN fused ops"
 )
+
+
+_FLAG_READERS = (
+    gdn_fused.prefill_front_enabled,
+    gdn_fused.chunk_o_backend,
+    gdn_fused.fused_decode_enabled,
+)
+
+
+def _clear_flags():
+    for read in _FLAG_READERS:
+        read.cache_clear()
 
 
 @pytest.fixture
@@ -55,10 +71,10 @@ def flags(monkeypatch):
         monkeypatch.setenv("ATOM_GDN_PREFILL_FRONT", front)
         monkeypatch.setenv("ATOM_GDN_CHUNK_O", chunk_o)
         monkeypatch.setenv("ATOM_GDN_FUSED_DECODE", fused)
-        gdn_fused.chunk_o_backend.cache_clear()
+        _clear_flags()
 
     yield set_flags
-    gdn_fused.chunk_o_backend.cache_clear()
+    _clear_flags()
 
 
 def _rows(tokens, device="cpu", merged=True, gen=None):
@@ -103,7 +119,7 @@ def test_flags_default_off(monkeypatch, flags):
         "ATOM_GDN_FUSED_DECODE",
     ):
         monkeypatch.delenv(name, raising=False)
-    gdn_fused.chunk_o_backend.cache_clear()
+    _clear_flags()
     assert not gdn_fused.prefill_front_enabled()
     assert not gdn_fused.fused_decode_enabled()
     assert gdn_fused.chunk_o_backend() == "atom"
@@ -123,6 +139,31 @@ def test_prefill_front_keeps_separate_read_write_slots_on_the_conv_path(flags):
         gdn_fused.prefill_front(None, None, None, idx, idx.clone(), None, None, H, HV)
         is None
     )
+
+
+def test_an_enabled_op_missing_from_aiter_raises(monkeypatch):
+    monkeypatch.setattr(torch.version, "hip", "6.4")
+    gdn_fused._aiter_op.cache_clear()
+    try:
+        with pytest.raises(ImportError):
+            gdn_fused._aiter_op("aiter.ops.no_such_gdn_module", "op")
+    finally:
+        gdn_fused._aiter_op.cache_clear()
+
+
+def test_weight_reload_refreshes_the_fp32_a_log_in_place():
+    model = torch.nn.Module()
+    model.gdn = torch.nn.Module()
+    model.gdn.A_log = torch.nn.Parameter(
+        torch.ones(HV, dtype=torch.bfloat16), requires_grad=False
+    )
+    buffer = gdn_fused.fp32_a_log(model.gdn)
+    assert buffer.dtype == torch.float32 and torch.equal(buffer, torch.ones(HV))
+    # ATOM's weight loader writes through `.data`, which leaves `_version` alone.
+    model.gdn.A_log.data.copy_(torch.full((HV,), 2.0))
+    gdn_fused.refresh_fp32_a_log(model)
+    assert gdn_fused.fp32_a_log(model.gdn) is buffer
+    assert torch.equal(buffer, torch.full((HV,), 2.0))
 
 
 def _layer(device, a_log_dtype=torch.bfloat16):

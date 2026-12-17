@@ -13,11 +13,16 @@ and the SGLang plugin's target verify:
   ``fused_qkvzba_conv1d_gated_delta_rule_{decode,verify}_flydsl``: conv update,
   gating, q/k L2 norm and recurrence in one launch (ROCm/aiter#8792).
 
-Every op runs only where AITER's own probe accepts the tensors; otherwise, or
-with an AITER that lacks the op, the caller keeps its current path. The fused
+Every op runs only where AITER's own probe accepts the tensors; otherwise the
+caller keeps its current path. An enabled flag needs an AITER with the op: a
+missing op raises instead of silently keeping the old path. The fused
 decode/verify kernels read the full ``[q|k|v|z]`` in_proj row and the ``[b|a]``
 row; ``flat_rows`` recovers them from the ``mixed_qkv`` / ``b`` / ``a`` views the
 model passes, for layers that declare that layout (``fused_qkvz_rows``).
+
+The flags are read once per process. Only the SGLang plugin reaches the kernels:
+native ATOM and RTP-LLM read the prefill conv state from a separate slot table
+and decode from a separate read buffer, which both paths decline.
 """
 
 from __future__ import annotations
@@ -37,19 +42,11 @@ QKVZ_LAYOUT = "flat"
 
 @functools.cache
 def _aiter_op(module: str, name: str):
-    """An AITER callable, or None (one warning) when this AITER lacks it."""
+    """An AITER callable; None without HIP. Called only behind an enabled flag,
+    so an AITER without the op raises here."""
     if torch.version.hip is None:
         return None
-    try:
-        return getattr(importlib.import_module(module), name)
-    except (ImportError, AttributeError) as exc:
-        logger.warning(
-            "AITER %s.%s is unavailable (%s); keeping the current GDN path",
-            module,
-            name,
-            exc,
-        )
-        return None
+    return getattr(importlib.import_module(module), name)
 
 
 @functools.cache
@@ -57,10 +54,12 @@ def _log_once(message: str) -> None:
     logger.info(message)
 
 
+@functools.cache
 def prefill_front_enabled() -> bool:
     return bool(envs.ATOM_GDN_PREFILL_FRONT)
 
 
+@functools.cache
 def fused_decode_enabled() -> bool:
     return bool(envs.ATOM_GDN_FUSED_DECODE)
 
@@ -179,7 +178,7 @@ def chunk_o(q, k, v, h, g, cu_seqlens, prefill_metadata):
     op = _aiter_op(module, "chunk_fwd_o_opt_vk")
     if op is None:
         return None
-    B, T, Hg, K = q.shape
+    B, T, Hg, _ = q.shape
     H, V = v.shape[1], v.shape[-1]
     o = torch.empty((B, T, H, V), dtype=v.dtype, device=v.device)
     op(
@@ -194,11 +193,8 @@ def chunk_o(q, k, v, h, g, cu_seqlens, prefill_metadata):
         use_exp2=True,
         prefill_metadata=prefill_metadata,
     )
-    tiles = getattr(importlib.import_module(module), "_OPT_VK_SHAPE_TILES", {})
-    rule = tiles.get((H, Hg, K, V, 64))
     _log_once(
-        "Qwen4Exp GDN prefill chunk_o: using AITER chunk_fwd_o_opt_vk "
-        f"(H={H}, Hg={Hg}, published tile: {None if rule is None else rule[0]})"
+        f"Qwen4Exp GDN prefill chunk_o: using AITER chunk_fwd_o_opt_vk (H={H}, Hg={Hg})"
     )
     return o
 
@@ -255,7 +251,9 @@ def flat_rows(
 def fp32_a_log(layer) -> torch.Tensor | None:
     """The layer's ``A_log`` as a contiguous fp32 tensor (what the fused kernels
     read), cached on the layer. Not built during CUDA graph capture, where a new
-    tensor holds no value until the graph replays."""
+    tensor holds no value until the graph replays; the SGLang plugin builds it
+    before capture. A weight reload refreshes it in place
+    (``refresh_fp32_a_log``), so captured graphs read the new values."""
     a_log = layer.A_log
     if a_log.dtype == torch.float32 and a_log.is_contiguous():
         return a_log
@@ -263,10 +261,22 @@ def fp32_a_log(layer) -> torch.Tensor | None:
     if cached is not None and cached.device == a_log.device:
         return cached
     if a_log.is_cuda and torch.cuda.is_current_stream_capturing():
+        logger.warning(
+            "GDN fused kernels: fp32 A_log was not built before graph capture; "
+            "this graph keeps the current path"
+        )
         return None
     cached = a_log.detach().to(torch.float32).contiguous()
     layer._gdn_fused_a_log = cached
     return cached
+
+
+def refresh_fp32_a_log(model: torch.nn.Module) -> None:
+    """Copy reloaded ``A_log`` weights into the cached fp32 buffers."""
+    for layer in model.modules():
+        cached = getattr(layer, "_gdn_fused_a_log", None)
+        if cached is not None:
+            cached.copy_(layer.A_log.detach())
 
 
 def _fused_probe(
@@ -287,27 +297,10 @@ def _fused_probe(
         qkvz_layout=QKVZ_LAYOUT,
     ):
         return True
-    reason = _aiter_op("aiter.ops.flydsl.gdn_decode", "_unsupported_reason")
-    why = (
-        ""
-        if reason is None
-        else reason(
-            qkvz,
-            ba,
-            conv_state,
-            conv_weights,
-            a_log,
-            dt_bias,
-            ssm_vk,
-            num_k_heads,
-            qkvz_layout=QKVZ_LAYOUT,
-        )
-    )
     _log_once(
-        f"GDN fused decode/verify: unsupported by AITER ({why}); keeping the "
-        "current path ("
+        "GDN fused decode/verify: unsupported by AITER; keeping the current path ("
         + _describe(qkvz=qkvz, ba=ba, conv_state=conv_state, ssm_state=ssm_vk)
-        + ")"
+        + f", A_log={a_log.dtype}, num_k_heads={num_k_heads})"
     )
     return False
 
@@ -423,6 +416,7 @@ def fused_verify(
     qkvz, ba = rows
     conv_weights = layer.conv1d.weight.view(layer.conv1d.weight.size(0), -1)
     num_k_heads = layer.num_k_heads // layer.tp_size
+    # The probe has no draft count; its docstring caps verify at 8 draft tokens.
     if not 1 <= num_draft_tokens <= 8 or not _fused_probe(
         qkvz, ba, conv_state, conv_weights, a_log, layer.dt_bias, ssm_vk, num_k_heads
     ):

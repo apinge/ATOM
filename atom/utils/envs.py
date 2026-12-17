@@ -1084,13 +1084,14 @@ environment_variables: dict[str, Callable[[], Any]] = {
     # one runs only where AITER's own support probe accepts the tensors and
     # falls back to the current path otherwise (or with an AITER without it).
     # 1: prefill conv + split + q/k L2 norm in one FlyDSL launch
-    # (`flydsl_gdn_prefill_front`, Qwen3.8 TP1/TP2).
+    # (`flydsl_gdn_prefill_front`, Qwen3.8 TP1/TP2; SGLang plugin only).
     "ATOM_GDN_PREFILL_FRONT": lambda: _flag_env("ATOM_GDN_PREFILL_FRONT", "0"),
     # "atom" | "aiter".  chunk_o of the FlyDSL prefill: ATOM's autotuned kernel,
     # or AITER's `chunk_fwd_o_opt_vk` (its 80-CU gfx942 tile for Qwen3.8).
     "ATOM_GDN_CHUNK_O": lambda: os.getenv("ATOM_GDN_CHUNK_O", "atom").strip().lower(),
     # 1: decode and chain MTP verify as one fused FlyDSL launch each (conv update,
-    # gating, q/k L2 norm and recurrence; fp32 SSM state, Qwen3.8 TP1/2/4).
+    # gating, q/k L2 norm and recurrence; fp32 SSM state, Qwen3.8 TP1/2/4;
+    # SGLang plugin only).
     "ATOM_GDN_FUSED_DECODE": lambda: _flag_env("ATOM_GDN_FUSED_DECODE", "0"),
     "ATOM_LLAMA_ENABLE_AITER_TRITON_FUSED_RMSNORM_QUANT": lambda: (
         os.getenv("ATOM_LLAMA_ENABLE_AITER_TRITON_FUSED_RMSNORM_QUANT", "1") == "1"
