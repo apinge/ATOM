@@ -22,6 +22,13 @@ from atom.model_ops.attentions.gdn_attn import (
 )
 from atom.model_ops.fla_ops import fused_recurrent_gated_delta_rule
 from atom.model_ops.fla_ops.chunk import pop_last_intermediate_states
+from atom.model_ops.fla_ops.gdn_fused import (
+    build_prefill_front_metadata,
+    fp32_a_log,
+    fused_decode_enabled,
+    fused_verify,
+    prefill_front_enabled,
+)
 from atom.model_ops.fla_ops.replayssm import replayssm_gated_delta_rule
 from atom.model_ops.mamba_ops.causal_conv1d import causal_conv1d_update
 from atom.plugin.sglang.attention_backend.backend_resolver import (
@@ -119,6 +126,12 @@ def _ensure_flydsl_policy(state: torch.Tensor):
         policy = GDNFlyDSLPolicy(prefill=False, decode=policy.decode)
     for impl in impls:
         impl.gdn_flydsl_policy = policy
+    # The fused AITER decode/verify read fp32 A_log; convert it here, before the
+    # decode graphs are captured (a tensor made during capture holds no value).
+    if fused_decode_enabled() and policy.decode:
+        for impl in impls:
+            if getattr(impl, "fused_qkvz_rows", False):
+                fp32_a_log(impl)
     return policy
 
 
@@ -199,6 +212,25 @@ def _flydsl_prefill_metadata(
         while len(_PREFILL_SCHEDULES) > _PREFILL_SCHEDULES_MAX:
             _PREFILL_SCHEDULES.popitem(last=False)
     return metadata
+
+
+def _prefill_front_metadata(
+    query_start_loc: torch.Tensor, forward_batch: Any
+) -> object | None:
+    """Causal-conv metadata for the AITER prefill front, from host lengths.
+
+    None (the op then builds its own per layer) when the front is off, the
+    lengths are not on the host, or the stream is capturing.
+    """
+    if not prefill_front_enabled():
+        return None
+    num_seqs = int(query_start_loc.shape[0]) - 1
+    lengths = _host_prefill_lengths(forward_batch, num_seqs) if num_seqs > 0 else None
+    if lengths is None or (
+        query_start_loc.is_cuda and torch.cuda.is_current_stream_capturing()
+    ):
+        return None
+    return build_prefill_front_metadata(lengths, query_start_loc)
 
 
 def _track_mamba_radix_slots(forward_batch: Any, layer_id: int) -> None:
@@ -541,6 +573,23 @@ class SGLangGatedDeltaNet(GatedDeltaNet):
         )
 
         replay = replayssm_enabled()
+        if (
+            not replay
+            and policy is not None
+            and policy.decode
+            and self._fused_verify(
+                layer_cache=layer_cache,
+                conv_states=conv_states,
+                cache_indices=cache_indices,
+                mixed_qkv=mixed_qkv,
+                b=b,
+                a=a,
+                core_attn_out=core_attn_out,
+                bs=bs,
+                draft_token_num=draft_token_num,
+            )
+        ):
+            return core_attn_out
         if replay:
             self._verify_replayssm(
                 req_to_token_pool=req_to_token_pool,
@@ -727,6 +776,50 @@ class SGLangGatedDeltaNet(GatedDeltaNet):
             )
             cache[key] = table
         return table
+
+    def _fused_verify(
+        self,
+        *,
+        layer_cache: Any,
+        conv_states: torch.Tensor,
+        cache_indices: torch.Tensor,
+        mixed_qkv: torch.Tensor,
+        b: torch.Tensor,
+        a: torch.Tensor,
+        core_attn_out: torch.Tensor,
+        bs: int,
+        draft_token_num: int,
+    ) -> bool:
+        """The batched verify as one AITER launch (``ATOM_GDN_FUSED_DECODE=1``).
+
+        Same outputs as `_verify_batched_ssm`: the live SSM state is only read;
+        step ``t`` of batch row ``i`` writes ``intermediate_ssm[i, t]`` (VK, as the
+        FlyDSL policy stores it) and the conv window SGLang scatters from
+        ``intermediate_conv_window[i, t]``; pad rows get zero output. Unlike
+        the batched path, the kernel also shifts the live conv state by the
+        draft tokens; ``update_mamba_state_after_mtp_verify`` then rewrites it
+        from the accepted step's window, as it does after the batched path.
+        """
+        if not fused_decode_enabled():
+            return False
+        pool = layer_cache.intermediate_ssm
+        if not pool.is_contiguous():
+            return False
+        rows = self._spec_conv_slot_table(bs, mixed_qkv.device).view(-1)
+        return fused_verify(
+            self,
+            mixed_qkv,
+            b,
+            a,
+            conv_states,
+            layer_cache.temporal,
+            cache_indices,
+            pool,
+            rows,
+            layer_cache.intermediate_conv_window[0],
+            draft_token_num,
+            core_attn_out.view(bs * draft_token_num, *core_attn_out.shape[1:]),
+        )
 
     def _verify_batched_ssm(
         self,
@@ -1224,6 +1317,9 @@ class SGLangGDNForwardContext:
                 non_spec_state_indices_i64=idx_i64,
                 non_spec_state_indices_in_i64=idx_i64,
                 flydsl_prefill_metadata=_flydsl_prefill_metadata(
+                    query_start_loc, forward_batch
+                ),
+                conv_prefill_metadata=_prefill_front_metadata(
                     query_start_loc, forward_batch
                 ),
                 # SGLangGatedDeltaNet snapshots radix-cache states out of `h`.

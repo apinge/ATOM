@@ -190,6 +190,9 @@ class GDNAttentionMetadata:
     keep_intermediate_states: bool = False
     # Qwen4Exp-only optional AITER schedule, built once outside the layer loop.
     flydsl_prefill_metadata: object | None = None
+    # AITER causal-conv prefill metadata with the prefill front's 128-token grid
+    # (`gdn_fused.build_prefill_front_metadata`), built once per step.
+    conv_prefill_metadata: object | None = None
     # --- ReplaySSM ---------------------------------------------------------
     # When enabled the recurrent state is NOT snapshotted per speculative
     # token, so `spec_state_indices_tensor` collapses to a single slot per

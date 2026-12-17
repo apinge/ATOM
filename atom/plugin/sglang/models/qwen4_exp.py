@@ -32,6 +32,7 @@ from sglang.srt.runtime_context import get_parallel
 from torch import nn
 
 from atom.model_loader.loader import WeightsMapper, load_model_in_plugin_mode
+from atom.model_ops.fla_ops.gdn_fused import refresh_fp32_a_log
 from atom.model_ops.qwen4_exp.sp_sdma import get_sdma_collectives
 from atom.plugin.sglang.attention_backend.attention_gdn import SGLangGDNForwardContext
 from atom.plugin.sglang.qwen4_exp_bridge import (
@@ -388,12 +389,16 @@ class Qwen4ExpForConditionalGeneration(nn.Module):
 
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         del weights
-        return load_model_in_plugin_mode(
+        loaded = load_model_in_plugin_mode(
             model=self,
             config=self.atom_config,
             prefix="",
             weights_mapper=self.hf_to_sglang_mapper,
         )
+        # A reload (update_weights_from_disk) must reach the fp32 A_log copies
+        # the fused GDN kernels read inside captured graphs.
+        refresh_fp32_a_log(self)
+        return loaded
 
     @torch.no_grad()
     def forward(
